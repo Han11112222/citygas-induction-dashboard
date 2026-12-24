@@ -659,35 +659,56 @@ elif selected_menu == "1. 전환 추세 및 상세 분석":
         fig_h.update_yaxes(showgrid=False)
         show(fig_h)
 
-    # (3) 추세 전망
-    st.markdown("##### ③ 지금 추세가 이어지면 : 2030년 전망 (단순 추정)")
-    recent = df_year_stock.dropna(subset=['전환율']).sort_values('Year').tail(5)
-    if len(recent) >= 3:
-        x = recent['Year'].astype(float)
-        y = recent['전환율']
-        slope = ((x - x.mean()) * (y - y.mean())).sum() / ((x - x.mean()) ** 2).sum()
-        last_year = int(recent['Year'].iloc[-1])
-        last_rate = float(y.iloc[-1])
-        meters = float(recent['총청구계량기수'].iloc[-1])
+    # (3) 시나리오 전망 : 신규 입주 + 기존 세대 교체
+    st.markdown("##### ③ 2030년 전망 : 신규 입주와 기존 세대 교체를 나눠 추정")
+    stock = df_year_stock.sort_values('Year')
+    if len(stock) >= 3:
+        last = stock.iloc[-1]
+        last_year = int(last['Year'])
+        base = stock.iloc[-3]
+        # 기본값: 최근 2년간 가스레인지 연결 전수의 연평균 감소분
+        drop = (base['가스레인지연결전수'] - last['가스레인지연결전수']) / (last_year - int(base['Year']))
+        drop = int(round(max(drop, 0), -3))
+
+        c1, c2, c3 = st.columns(3)
+        new_units = c1.number_input("연간 신규 입주 세대", min_value=0, value=10000, step=1000)
+        new_share = c2.slider("신규 입주 세대의 인덕션 비율(%)", 0, 100, 80, step=5)
+        replace_units = c3.number_input("기존 세대의 연간 인덕션 교체 수", min_value=0, value=drop, step=1000)
+
         years = list(range(last_year, max(2030, last_year + 1) + 1))
-        rates = [min(max(last_rate + slope * (yr - last_year), 0), 100) for yr in years]
-        losses = [meters * r / 100 * input_monthly_usage * 12 for r in rates]
+
+        def scenario(replace):
+            rates, inds = [], []
+            for yr in years:
+                n = yr - last_year
+                meters = last['총청구계량기수'] + new_units * n
+                ind = min(last['인덕션_추정_수'] + (new_units * new_share / 100 + replace) * n, meters)
+                inds.append(ind)
+                rates.append(ind / meters * 100 if meters > 0 else 0)
+            return rates, inds
+
+        cases = [('교체 절반', replace_units * 0.5, '#1baf7a'), ('기준', replace_units, COLOR_LINE),
+                 ('교체 1.5배', replace_units * 1.5, '#8793a8')]
+        results = {name: scenario(r) for name, r, _ in cases}
+        rates, inds = results['기준']
 
         m1, m2, m3 = st.columns(3)
-        m1.metric("연평균 전환율 변화 (최근 추세)", f"{slope:+.2f}%p")
-        m2.metric(f"{years[-1]}년 전환율 전망", f"{rates[-1]:.1f}%")
-        m3.metric(f"{years[-1]}년 연간 손실량 전망", f"{losses[-1]:,.0f} m³")
+        m1.metric(f"{years[-1]}년 전환율 (기준)", f"{rates[-1]:.1f}%")
+        m2.metric(f"{years[-1]}년 전환율 범위", f"{results['교체 절반'][0][-1]:.1f} ~ {results['교체 1.5배'][0][-1]:.1f}%")
+        m3.metric(f"{years[-1]}년 연간 손실량 (기준)", f"{inds[-1] * input_monthly_usage * 12:,.0f} m³")
 
         fig_f = go.Figure()
-        add_ratio_line(fig_f, df_year_stock['Year'], df_year_stock['전환율'], '실적', color=COLOR_INDUCTION)
-        add_ratio_line(fig_f, years, rates, '전망')
-        fig_f.data[1].line.dash = 'dash'
-        fig_f.data[1].text = [''] + list(fig_f.data[1].text)[1:]
-        style_fig(fig_f, height=420)
+        add_ratio_line(fig_f, stock['Year'], stock['전환율'], '실적', color=COLOR_INDUCTION)
+        for name, _, color in cases:
+            add_ratio_line(fig_f, years, results[name][0], name, color=color)
+            tr = fig_f.data[-1]
+            tr.line.dash = 'dash' if name == '기준' else 'dot'
+            tr.text = [''] * (len(years) - 1) + [tr.text[-1]]
+        style_fig(fig_f, height=440)
         fig_f.update_yaxes(title_text="전환율(%)", rangemode='tozero')
         fig_f.update_xaxes(dtick=1)
         show(fig_f)
-        st.caption(f"※ 전망은 {int(recent['Year'].iloc[0])}~{last_year}년 12월 전환율의 직선 추세를 연장한 값입니다. "
-                   f"세대수는 {last_year}년 수준으로 고정했으며, 정책·신축·가격 변화는 반영하지 않았습니다.")
+        st.caption(f"※ {last_year}년 12월 실적에 '신규 입주 × 인덕션 비율 + 기존 세대 교체'를 매년 더한 가정치입니다. "
+                   f"교체 기본값은 최근 2년 가스레인지 연결 전수의 연평균 감소분이며, 신규 입주 수와 인덕션 비율은 직접 바꿔 보세요.")
     else:
         st.info("전망에는 3개 연도 이상의 12월 데이터가 필요합니다.")
