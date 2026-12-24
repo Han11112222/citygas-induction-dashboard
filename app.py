@@ -626,18 +626,19 @@ elif selected_menu == "1. 전환 추세 및 상세 분석":
 
     # (1) 상품별 미연결 비율
     if '상품명' in df_dec.columns and not df_dec.empty:
-        st.markdown("##### ① 상품별 전환율 : 어느 상품에서 빠지는가 (12월 기준)")
+        st.markdown("##### ① 상품별 가스레인지 사용 비율 : 어느 상품에서 줄어드는가 (12월 기준)")
         df_prod = df_dec.groupby(['상품명', 'Year'])[['총청구계량기수', '인덕션_추정_수']].sum().reset_index()
-        df_prod['비율'] = df_prod['인덕션_추정_수'] / df_prod['총청구계량기수'] * 100
+        df_prod['비율'] = 100 - df_prod['인덕션_추정_수'] / df_prod['총청구계량기수'] * 100  # 가스레인지를 계속 쓰는 비율
         fig_p = go.Figure()
         for product, color in PRODUCT_COLORS.items():
             d = df_prod[df_prod['상품명'] == product]
             if not d.empty:
                 add_ratio_line(fig_p, d['Year'], d['비율'], product, label_all=(product == '개별난방용'), color=color)
         style_fig(fig_p, height=420)
-        fig_p.update_yaxes(title_text="전환율(%)", rangemode='tozero')
+        fig_p.update_yaxes(title_text="가스레인지 사용 비율(%)", range=[max(df_prod['비율'].min() - 8, 0), 104])
         fig_p.update_xaxes(dtick=1)
         show(fig_p)
+        st.caption("※ 선이 내려갈수록 가스레인지 사용 세대의 비중이 줄어든다는 뜻입니다. (100% - 전환율, 세로축은 0부터 시작하지 않습니다)")
 
     # (2) 구군 x 연도 히트맵
     if not df_dec.empty:
