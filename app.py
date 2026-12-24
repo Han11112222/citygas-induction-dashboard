@@ -1,6 +1,5 @@
 import streamlit as st
 import pandas as pd
-import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
@@ -90,14 +89,104 @@ def load_sales_data_final_v31():
 def convert_df(df):
     return df.to_csv(index=False).encode('utf-8-sig')
 
-# --- [디자인] 컬러 팔레트 ---
-COLOR_GAS = '#1f77b4'       # 기본 파랑
-COLOR_INDUCTION = '#a4c2f4' # 연한 하늘색
-COLOR_LINE = '#d62728'      # 빨강 (비율 선)
-COLOR_LOSS_BLUE = '#115f9a' # 손실량 (딥 블루)
-COLOR_HIGHLIGHT_BG = '#a4c2f4' # 하이라이트 배경
-COLOR_HIGHLIGHT_LINE = '#1f77b4' # 하이라이트 선
-COLOR_TEXT_LIGHTGREY = 'lightgrey' # 그래프 내부 텍스트 색상
+# --- [디자인] 컬러 팔레트 (라이트/다크 테마 공용) ---
+COLOR_GAS = '#8793a8'          # 가스레인지 : 차분한 회청색 (배경 역할)
+COLOR_INDUCTION = '#2a78d6'    # 인덕션(추정) : 강조 파랑
+COLOR_LINE = '#eb6834'         # 비율 선 : 주황
+COLOR_LOSS_BLUE = '#2a78d6'    # 손실량 (최신 연도)
+COLOR_LOSS_PAST = '#8db8ea'    # 손실량 (과거 연도)
+COLOR_GRID = 'rgba(128,128,128,0.18)'
+COLOR_BAND = 'rgba(42,120,214,0.08)'   # 10% 초과 구간 배경
+PRODUCT_COLORS = {'개별난방용': '#2a78d6', '취사난방용': '#eb6834', '취사용': '#1baf7a'}
+CHART_CONFIG = {'displaylogo': False, 'modeBarButtonsToRemove': ['lasso2d', 'select2d', 'autoScale2d']}
+
+
+def style_fig(fig, height=460, title=None):
+    """모든 그래프에 공통으로 적용하는 스타일"""
+    fig.update_layout(
+        height=height,
+        margin=dict(l=10, r=30, t=100 if title else 60, b=10),
+        legend=dict(orientation="h", yanchor="bottom", y=1.04, xanchor="right", x=1, title_text=""),
+        hovermode="x unified",
+        bargap=0.35,
+        barcornerradius=4,
+        paper_bgcolor='rgba(0,0,0,0)',
+        plot_bgcolor='rgba(0,0,0,0)',
+    )
+    if title:
+        fig.update_layout(title=dict(text=title, x=0, xanchor="left", y=0.98, yanchor="top", font=dict(size=17)))
+    fig.update_xaxes(showgrid=False, zeroline=False, linecolor=COLOR_GRID)
+    fig.update_yaxes(gridcolor=COLOR_GRID, zeroline=False, automargin=True, title_standoff=12)
+    return fig
+
+
+def show(fig):
+    st.plotly_chart(fig, use_container_width=True, config=CHART_CONFIG)
+
+
+def add_ratio_line(fig, x, y, name, row=None, label_all=True, digits=1, color=COLOR_LINE):
+    """비율 선 + 값 라벨"""
+    y = list(y)
+    text = [f"{v:.{digits}f}%" for v in y]
+    if not label_all:
+        text = [''] * (len(text) - 1) + text[-1:]
+    trace = go.Scatter(
+        x=list(x), y=y, name=name, mode='lines+markers+text', text=text,
+        textposition='top center', cliponaxis=False,
+        line=dict(color=color, width=2.5),
+        marker=dict(size=9, color=color, line=dict(width=2, color='white')),
+        hovertemplate=f"%{{y:.{digits}f}}%",
+    )
+    fig.add_trace(trace, row=row, col=1 if row else None)
+
+
+def composition_fig(x, gas, induction, ratio, height=600, title=None):
+    """위: 세대 구성(누적 막대) / 아래: 전환율 - 축을 나눠 겹침을 없앤 구성"""
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.66, 0.34], vertical_spacing=0.09)
+    fig.add_trace(go.Bar(x=x, y=gas, name='가스레인지', marker_color=COLOR_GAS,
+                         hovertemplate="%{y:,.0f}세대"), row=1, col=1)
+    fig.add_trace(go.Bar(x=x, y=induction, name='인덕션(추정)', marker_color=COLOR_INDUCTION,
+                         hovertemplate="%{y:,.0f}세대"), row=1, col=1)
+    add_ratio_line(fig, x, ratio, '전환율', row=2)
+    style_fig(fig, height=height, title=title)
+    fig.update_layout(barmode='stack')
+    top = max(list(ratio), default=0)
+    fig.update_yaxes(title_text="세대수", row=1, col=1)
+    fig.update_yaxes(title_text="전환율(%)", range=[0, top * 1.3 if top > 0 else 1], row=2, col=1)
+    return fig
+
+
+def loss_bar(x, y, name, height=460, title=None):
+    """손실량 막대 (최신 연도만 진하게 강조)"""
+    x, y = list(x), list(y)
+    fig = go.Figure(go.Bar(
+        x=x, y=y, name=name,
+        marker_color=[COLOR_LOSS_PAST] * (len(x) - 1) + [COLOR_LOSS_BLUE] * min(len(x), 1),
+        text=[f"{v/10000:,.0f}만" for v in y], textposition='outside', cliponaxis=False,
+        hovertemplate="%{y:,.0f} m³",
+    ))
+    style_fig(fig, height=height, title=title)
+    fig.update_layout(showlegend=False)
+    fig.update_yaxes(title_text="손실량 (m³)")
+    fig.update_xaxes(dtick=1)
+    return fig
+
+
+def sales_vs_loss_fig(data, sales_col, sales_name, share_col):
+    """위: 판매량 + 손실 추정량 / 아래: 손실 비중"""
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.66, 0.34], vertical_spacing=0.09)
+    fig.add_trace(go.Bar(x=data['Year'], y=data[sales_col], name=sales_name, marker_color=COLOR_GAS,
+                         hovertemplate="%{y:,.0f} m³"), row=1, col=1)
+    fig.add_trace(go.Bar(x=data['Year'], y=data['연간손실추정_m3'], name='손실 추정량', marker_color=COLOR_LOSS_BLUE,
+                         hovertemplate="%{y:,.0f} m³"), row=1, col=1)
+    add_ratio_line(fig, data['Year'], data[share_col], '손실 비중', row=2, digits=2)
+    style_fig(fig, height=560)
+    fig.update_layout(barmode='stack')
+    top = data[share_col].max()
+    fig.update_yaxes(title_text="m³", row=1, col=1)
+    fig.update_yaxes(title_text="비중(%)", range=[0, top * 1.35 if top > 0 else 1], row=2, col=1)
+    fig.update_xaxes(dtick=1)
+    return fig
 
 # ---------------------------------------------------------
 # 3. 데이터 로드 및 사이드바 구성
@@ -254,20 +343,18 @@ if selected_menu == "원페이지 리뷰 (One Page Review)":
         # 그래프 1: 전환율 추이
         with col1:
             fig_trend = go.Figure()
-            fig_trend.add_trace(go.Scatter(x=df_summary['Year'], y=df_summary['전환율'], mode='lines+markers+text',
-                                        name='전환율', text=df_summary['전환율'].apply(lambda x: f"{x:.1f}%"),
-                                        textposition='bottom center', line=dict(color=COLOR_LINE, width=3)))
-            fig_trend.update_layout(title="연도별 인덕션 전환율 추이", height=400)
-            st.plotly_chart(fig_trend, use_container_width=True)
-            
+            add_ratio_line(fig_trend, df_summary['Year'], df_summary['전환율'], '전환율', color=COLOR_INDUCTION)
+            fig_trend.update_traces(fill='tozeroy', fillcolor=COLOR_BAND)
+            style_fig(fig_trend, height=420, title="연도별 인덕션 전환율 추이")
+            fig_trend.update_layout(showlegend=False)
+            fig_trend.update_yaxes(title_text="전환율(%)", range=[0, df_summary['전환율'].max() * 1.2])
+            fig_trend.update_xaxes(dtick=1)
+            show(fig_trend)
+
         # 그래프 2: 손실량 추이
         with col2:
-            fig_loss_trend = go.Figure()
-            fig_loss_trend.add_trace(go.Bar(x=df_summary['Year'], y=df_summary['연간손실_m3'],
-                                            name='손실량', marker_color=COLOR_LOSS_BLUE,
-                                            text=df_summary['연간손실_m3'].apply(lambda x: f"{x:,.0f}"), textposition='auto'))
-            fig_loss_trend.update_layout(title="연도별 추정 손실량 추이 (m³)", height=400)
-            st.plotly_chart(fig_loss_trend, use_container_width=True)
+            show(loss_bar(df_summary['Year'], df_summary['연간손실_m3'], '손실량', height=420,
+                          title="연도별 추정 손실량 추이 (m³)"))
 
         st.divider()
 
@@ -300,7 +387,7 @@ if selected_menu == "원페이지 리뷰 (One Page Review)":
             })
             .set_properties(
                 subset=['전환율(%)', '연간 손실량(m³)'], 
-                **{'background-color': '#e6f3ff', 'font-weight': 'bold'}
+                **{'background-color': '#e6f0fb', 'font-weight': 'bold', 'color': 'black'}
             ),
             use_container_width=True,
             hide_index=True
@@ -326,19 +413,21 @@ elif selected_menu == "1. 전환 추세 및 상세 분석":
     df_m = df.groupby('Date')[['총청구계량기수', '가스레인지연결전수', '인덕션_추정_수']].sum().reset_index()
     df_m['전환율'] = (df_m['인덕션_추정_수'] / df_m['총청구계량기수']) * 100
     
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=df_m['Date'], y=df_m['가스레인지연결전수'], name='가스레인지', stackgroup='one', line=dict(color=COLOR_GAS)))
-    fig.add_trace(go.Scatter(x=df_m['Date'], y=df_m['인덕션_추정_수'], name='인덕션(추정)', stackgroup='one', line=dict(color=COLOR_INDUCTION)))
-    fig.add_trace(go.Scatter(x=df_m['Date'], y=df_m['전환율'], name='전환율(%)', yaxis='y2', mode='lines+markers', line=dict(color=COLOR_LINE)))
-    
-    fig.update_layout(
-        yaxis2=dict(overlaying='y', side='right'), 
-        hovermode="x unified", 
-        legend=dict(orientation="h", y=1.1),
-        height=600 
-    )
-    st.plotly_chart(fig, use_container_width=True)
-    
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.66, 0.34], vertical_spacing=0.09)
+    fig.add_trace(go.Scatter(x=df_m['Date'], y=df_m['가스레인지연결전수'], name='가스레인지', stackgroup='one',
+                             mode='lines', line=dict(width=0, color=COLOR_GAS), fillcolor='rgba(135,147,168,0.65)',
+                             hovertemplate="%{y:,.0f}세대"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df_m['Date'], y=df_m['인덕션_추정_수'], name='인덕션(추정)', stackgroup='one',
+                             mode='lines', line=dict(width=0, color=COLOR_INDUCTION), fillcolor='rgba(42,120,214,0.85)',
+                             hovertemplate="%{y:,.0f}세대"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df_m['Date'], y=df_m['전환율'], name='전환율', mode='lines',
+                             line=dict(color=COLOR_LINE, width=2.5), hovertemplate="%{y:.1f}%"), row=2, col=1)
+    style_fig(fig, height=620)
+    fig.update_yaxes(title_text="세대수", row=1, col=1)
+    fig.update_yaxes(title_text="전환율(%)", rangemode='tozero', row=2, col=1)
+    fig.update_xaxes(hoverformat="%Y년 %m월")
+    show(fig)
+
     df_m_filtered = df_m[df_m['Date'].dt.year >= 2017].copy()
     st.dataframe(df_m_filtered.style.format({'전환율': '{:.1f}%','총청구계량기수': '{:,.0f}','가스레인지연결전수': '{:,.0f}','인덕션_추정_수': '{:,.0f}'}), use_container_width=True, hide_index=True)
     st.download_button("📥 월별 데이터 다운로드", convert_df(df_m), "monthly_data.csv", "text/csv")
@@ -384,79 +473,46 @@ elif selected_menu == "1. 전환 추세 및 상세 분석":
 
     # --- 그래프 그리기 ---
     st.markdown("##### 1. 연도별 세대 구성(12월) 및 전환율")
-    fig_q = make_subplots(specs=[[{"secondary_y": True}]])
-    fig_q.add_trace(go.Bar(x=df_year['Year'], y=df_year['가스레인지연결전수'], name='가스레인지(12월)', marker_color=COLOR_GAS), secondary_y=False)
-    fig_q.add_trace(go.Bar(x=df_year['Year'], y=df_year['인덕션_추정_수'], name='인덕션(12월)', marker_color=COLOR_INDUCTION), secondary_y=False)
-    
-    # 텍스트 위치: bottom center
-    fig_q.add_trace(go.Scatter(
-        x=df_year['Year'], y=df_year['전환율'], name='전환율(%)', mode='lines+markers+text', 
-        text=df_year['전환율'].apply(lambda x: f"{x:.1f}%"), 
-        textposition='bottom center', 
-        textfont=dict(size=20, color=COLOR_TEXT_LIGHTGREY), 
-        line=dict(color=COLOR_LINE, width=3)
-    ), secondary_y=True)
-    
-    if start_highlight_year:
-        # 텍스트 제거하고 라인/배경만 유지
-        fig_q.add_vrect(
-            x0=start_highlight_year-0.5, x1=end_highlight_year+0.5, 
-            fillcolor=COLOR_HIGHLIGHT_BG, opacity=0.4, layer="below", line_width=0
-        )
-        fig_q.add_vline(
-            x=start_highlight_year-0.5, line_width=2, line_dash="dash", line_color=COLOR_HIGHLIGHT_LINE,
-        )
+    fig_q = composition_fig(df_year['Year'], df_year['가스레인지연결전수'], df_year['인덕션_추정_수'],
+                            df_year['전환율'], height=620)
+    if pd.notna(start_highlight_year):
+        fig_q.add_vrect(x0=start_highlight_year - 0.5, x1=end_highlight_year + 0.5, fillcolor=COLOR_BAND,
+                        layer="below", line_width=0, row="all", col=1)
+        fig_q.add_annotation(x=start_highlight_year - 0.45, y=1, xref="x", yref="paper", text="전환율 10% 초과 구간",
+                             showarrow=False, xanchor="left", yanchor="top", font=dict(size=12, color=COLOR_INDUCTION))
+    fig_q.update_xaxes(dtick=1)
+    show(fig_q)
 
-    fig_q.update_layout(barmode='stack', legend=dict(orientation="h", y=1.1), height=500, hovermode="x unified")
-    fig_q.update_yaxes(title_text="세대수 (12월 기준)", secondary_y=False)
-    fig_q.update_yaxes(title_text="전환율 (%)", secondary_y=True, range=[0, df_year['전환율'].max()*1.2])
-    st.plotly_chart(fig_q, use_container_width=True)
+    # 상품별 전환율 (분모: 해당 상품의 총청구계량기수)
+    if '상품명' in df_dec.columns and not df_dec.empty:
+        st.markdown("##### 상품별 가스레인지 미연결 비율 (12월 기준)")
+        df_prod = df_dec.groupby(['상품명', 'Year'])[['총청구계량기수', '인덕션_추정_수']].sum().reset_index()
+        df_prod['비율'] = df_prod['인덕션_추정_수'] / df_prod['총청구계량기수'] * 100
+        fig_p = go.Figure()
+        for product, color in PRODUCT_COLORS.items():
+            d = df_prod[df_prod['상품명'] == product]
+            if not d.empty:
+                add_ratio_line(fig_p, d['Year'], d['비율'], product, label_all=(product == '개별난방용'), color=color)
+        style_fig(fig_p, height=420)
+        fig_p.update_yaxes(title_text="비율(%)", rangemode='tozero')
+        fig_p.update_xaxes(dtick=1)
+        show(fig_p)
 
     st.markdown("---") 
 
     st.markdown("##### 2. 연간 가정용 손실량 추정 및 비중")
-    fig_loss = make_subplots(specs=[[{"secondary_y": True}]])
-    
     latest_year_val = df_year_filtered['Year'].max()
     latest_loss_val = df_year_filtered[df_year_filtered['Year'] == latest_year_val]['연간손실추정_m3'].values[0] if pd.notna(latest_year_val) else 0
 
-    # 1축: 손실량 (막대)
-    fig_loss.add_trace(go.Bar(
-        x=df_year_filtered['Year'],
-        y=df_year_filtered['연간손실추정_m3'],
-        name='연간 손실량(m³)',
-        marker_color=COLOR_LOSS_BLUE,
-    ), secondary_y=False)
-    
-    # 최신 연도 라벨
-    if pd.notna(latest_year_val):
-        fig_loss.add_trace(go.Scatter(
-            x=[latest_year_val],
-            y=[latest_loss_val],
-            mode='text',
-            text=[f"{latest_loss_val:,.0f} m³"],
-            textposition="top center",
-            textfont=dict(size=15, color=COLOR_LOSS_BLUE, family="Arial Black"),
-            showlegend=False,
-            hoverinfo='skip'
-        ), secondary_y=False)
-
-    # 2축: 비중 (선) - 텍스트 위치 bottom center, lightgrey
-    fig_loss.add_trace(go.Scatter(
-        x=df_year_filtered['Year'],
-        y=df_year_filtered['손실점유율_가정'],
-        name='손실 비중(%, 가정용 대비)',
-        mode='lines+markers+text', 
-        text=df_year_filtered['손실점유율_가정'].apply(lambda x: f"{x:.1f}%"), 
-        textposition='bottom center', 
-        textfont=dict(size=16, color=COLOR_TEXT_LIGHTGREY), 
-        line=dict(color=COLOR_LINE, width=3)
-    ), secondary_y=True)
-
-    fig_loss.update_layout(height=500, legend=dict(orientation="h", y=1.1), hovermode="x unified")
-    fig_loss.update_yaxes(title_text="연간 손실량 (m³)", secondary_y=False)
-    fig_loss.update_yaxes(title_text="손실 비중 (%)", secondary_y=True, range=[0, df_year_filtered['손실점유율_가정'].max()*1.2], showticklabels=False)
-    st.plotly_chart(fig_loss, use_container_width=True)
+    fig_loss = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.62, 0.38], vertical_spacing=0.09)
+    fig_loss.add_trace(loss_bar(df_year_filtered['Year'], df_year_filtered['연간손실추정_m3'], '연간 손실량').data[0], row=1, col=1)
+    add_ratio_line(fig_loss, df_year_filtered['Year'], df_year_filtered['손실점유율_가정'], '손실 비중(가정용 대비)', row=2)
+    style_fig(fig_loss, height=580)
+    fig_loss.update_yaxes(title_text="손실량 (m³)", row=1, col=1)
+    top = df_year_filtered['손실점유율_가정'].max()
+    fig_loss.update_yaxes(title_text="비중(%)", range=[0, top * 1.35 if top > 0 else 1], row=2, col=1)
+    fig_loss.update_xaxes(dtick=1)
+    show(fig_loss)
 
     # [계산기] - [수정] 기본값 1000으로 변경
     with st.expander("💰 손실 매출 시뮬레이터 (계산기)", expanded=True):
@@ -484,26 +540,12 @@ elif selected_menu == "1. 전환 추세 및 상세 분석":
     # (좌) 가정용 판매량 vs 손실량
     with col1:
         st.markdown("##### ① 가정용 판매량 vs 손실 추정량")
-        fig_u1 = make_subplots(specs=[[{"secondary_y": True}]])
-        fig_u1.add_trace(go.Bar(x=df_year_filtered['Year'], y=df_year_filtered['가정용_판매량_전체'], name='가정용 판매량', marker_color=COLOR_GAS, opacity=0.7), secondary_y=False)
-        fig_u1.add_trace(go.Bar(x=df_year_filtered['Year'], y=df_year_filtered['연간손실추정_m3'], name='손실량(우측)', marker_color=COLOR_LOSS_BLUE), secondary_y=False)
-        fig_u1.add_trace(go.Scatter(x=df_year_filtered['Year'], y=df_year_filtered['손실점유율_가정'], name='손실 비중', mode='lines+markers+text', text=df_year_filtered['손실점유율_가정'].apply(lambda x: f"{x:.2f}%"), textposition='top center', line=dict(color=COLOR_LINE, width=2)), secondary_y=True)
-        fig_u1.update_layout(barmode='stack', legend=dict(orientation="h", y=1.1), height=500)
-        fig_u1.update_yaxes(title_text="사용량 (m³)", secondary_y=False)
-        fig_u1.update_yaxes(title_text="손실 비중 (%)", secondary_y=True, showticklabels=False) 
-        st.plotly_chart(fig_u1, use_container_width=True)
+        show(sales_vs_loss_fig(df_year_filtered, '가정용_판매량_전체', '가정용 판매량', '손실점유율_가정'))
 
     # (우) 전체 판매량 vs 손실량
     with col2:
         st.markdown("##### ② 전체 판매량 vs 손실 추정량")
-        fig_u2 = make_subplots(specs=[[{"secondary_y": True}]])
-        fig_u2.add_trace(go.Bar(x=df_year_filtered['Year'], y=df_year_filtered['전체_판매량'], name='전체 판매량', marker_color=COLOR_GAS, opacity=0.7), secondary_y=False)
-        fig_u2.add_trace(go.Bar(x=df_year_filtered['Year'], y=df_year_filtered['연간손실추정_m3'], name='손실량(우측)', marker_color=COLOR_LOSS_BLUE), secondary_y=False)
-        fig_u2.add_trace(go.Scatter(x=df_year_filtered['Year'], y=df_year_filtered['손실점유율_전체'], name='손실 비중', mode='lines+markers+text', text=df_year_filtered['손실점유율_전체'].apply(lambda x: f"{x:.2f}%"), textposition='top center', line=dict(color=COLOR_LINE, width=2)), secondary_y=True)
-        fig_u2.update_layout(barmode='stack', legend=dict(orientation="h", y=1.1), height=500)
-        fig_u2.update_yaxes(title_text="사용량 (m³)", secondary_y=False)
-        fig_u2.update_yaxes(title_text="손실 비중 (%)", secondary_y=True, showticklabels=False)
-        st.plotly_chart(fig_u2, use_container_width=True)
+        show(sales_vs_loss_fig(df_year_filtered, '전체_판매량', '전체 판매량', '손실점유율_전체'))
     
     # [표 하이라이트]
     st.dataframe(
@@ -516,7 +558,7 @@ elif selected_menu == "1. 전환 추세 및 상세 분석":
         })
         .set_properties(
             subset=['인덕션_추정_수', '전환율'], 
-            **{'background-color': '#ffffcc', 'font-weight': 'bold', 'color': 'black'}
+            **{'background-color': '#e6f0fb', 'font-weight': 'bold', 'color': 'black'}
         ),
         use_container_width=True, hide_index=True
     )
@@ -537,22 +579,23 @@ elif selected_menu == "1. 전환 추세 및 상세 분석":
     
     c3, c4 = st.columns(2)
     with c3:
-        fig_gu1 = make_subplots(specs=[[{"secondary_y": True}]])
-        fig_gu1.add_trace(go.Bar(x=df_gu_stock['시군구'], y=df_gu_stock['가스레인지연결전수'], name='가스레인지', marker_color=COLOR_GAS), secondary_y=False)
-        fig_gu1.add_trace(go.Bar(x=df_gu_stock['시군구'], y=df_gu_stock['인덕션_추정_수'], name='인덕션', marker_color=COLOR_INDUCTION), secondary_y=False)
-        fig_gu1.add_trace(go.Scatter(x=df_gu_stock['시군구'], y=df_gu_stock['전환율'], name='전환율(%)', mode='lines+markers+text',
-                                     text=df_gu_stock['전환율'].apply(lambda x: f"{x:.1f}%"), textposition='top center',
-                                     line=dict(color=COLOR_LINE, width=3)), secondary_y=True)
-        fig_gu1.update_layout(title=f"[{sel_year}년] 구군별 세대 구성 (12월 기준)", barmode='stack', legend=dict(orientation="h", y=-0.2), height=500)
-        st.plotly_chart(fig_gu1, use_container_width=True)
+        fig_gu1 = composition_fig(df_gu_stock['시군구'], df_gu_stock['가스레인지연결전수'], df_gu_stock['인덕션_추정_수'],
+                                  df_gu_stock['전환율'], height=580, title=f"[{sel_year}년] 구군별 세대 구성 (12월 기준)")
+        fig_gu1.update_traces(mode='markers+text', selector=dict(name='전환율'))  # 지역 간에는 선을 잇지 않음
+        show(fig_gu1)
 
     with c4:
-        df_gu_sort = df_gu_stock.sort_values(by='인덕션_추정_수', ascending=False)
-        fig_gu2 = px.bar(df_gu_sort, x='시군구', y='인덕션_추정_수', text_auto='.2s', 
-                         title=f"[{sel_year}년] 구군별 인덕션 도입 수량 순위 (12월 기준)", 
-                         color='인덕션_추정_수', color_continuous_scale='Blues')
-        fig_gu2.update_layout(height=500)
-        st.plotly_chart(fig_gu2, use_container_width=True)
+        df_gu_sort = df_gu_stock.sort_values(by='인덕션_추정_수', ascending=True)
+        fig_gu2 = go.Figure(go.Bar(
+            x=df_gu_sort['인덕션_추정_수'], y=df_gu_sort['시군구'], orientation='h', marker_color=COLOR_INDUCTION,
+            text=[f"{v:,.0f}" for v in df_gu_sort['인덕션_추정_수']], textposition='outside', cliponaxis=False,
+            hovertemplate="%{y}: %{x:,.0f}세대<extra></extra>",
+        ))
+        style_fig(fig_gu2, height=580, title=f"[{sel_year}년] 구군별 인덕션 추정 세대 순위")
+        fig_gu2.update_layout(hovermode='closest', bargap=0.3, margin=dict(r=70))
+        fig_gu2.update_xaxes(showgrid=True, gridcolor=COLOR_GRID)
+        fig_gu2.update_yaxes(showgrid=False)
+        show(fig_gu2)
 
     st.dataframe(df_gu_stock.style.format({'전환율': '{:.1f}%', '총청구계량기수': '{:,.0f}', '가스레인지연결전수': '{:,.0f}', '인덕션_추정_수': '{:,.0f}'}), use_container_width=True, hide_index=True)
     st.download_button(f"📥 {sel_year}_구군별_다운로드", convert_df(df_gu_stock), f"{sel_year}_구군별.csv", "text/csv")
@@ -572,31 +615,12 @@ elif selected_menu == "1. 전환 추세 및 상세 분석":
 
     c5, c6 = st.columns(2)
     with c5:
-        fig_r1 = make_subplots(specs=[[{"secondary_y": True}]])
-        fig_r1.add_trace(go.Bar(x=df_r['Year'], y=df_r['가스레인지연결전수'], name='가스레인지', marker_color=COLOR_GAS), secondary_y=False)
-        fig_r1.add_trace(go.Bar(x=df_r['Year'], y=df_r['인덕션_추정_수'], name='인덕션', marker_color=COLOR_INDUCTION), secondary_y=False)
-        fig_r1.add_trace(go.Scatter(x=df_r['Year'], y=df_r['전환율'], name='전환율(%)', mode='lines+markers+text',
-                                    text=df_r['전환율'].apply(lambda x: f"{x:.1f}%"), textposition='top center',
-                                    line=dict(color=COLOR_LINE, width=3)), secondary_y=True)
-        fig_r1.update_layout(title=f"[{sel_region}] 연도별 세대 구성 (12월 기준)", barmode='stack', legend=dict(orientation="h", y=-0.2), height=500)
-        st.plotly_chart(fig_r1, use_container_width=True)
+        fig_r1 = composition_fig(df_r['Year'], df_r['가스레인지연결전수'], df_r['인덕션_추정_수'], df_r['전환율'],
+                                 height=580, title=f"[{sel_region}] 연도별 세대 구성 (12월 기준)")
+        fig_r1.update_xaxes(dtick=1)
+        show(fig_r1)
     with c6:
-        fig_r2 = make_subplots(specs=[[{"secondary_y": True}]])
-        # [수정] 딥 블루 적용
-        fig_r2.add_trace(go.Bar(
-            x=df_r_filtered['Year'], 
-            y=df_r_filtered['연간손실추정_m3'], 
-            name=f'[{sel_region}] 추정 손실량', 
-            marker_color=COLOR_LOSS_BLUE, 
-            text=df_r_filtered['연간손실추정_m3'].apply(lambda x: f"{x:,.0f}"),
-            textposition='auto'
-        ), secondary_y=False) 
-        fig_r2.update_layout(
-            title=f"[{sel_region}] 연도별 추정 손실량 추이 (m³)", 
-            legend=dict(orientation="h", y=-0.2),
-            yaxis=dict(title="손실량 (m³)"),
-            height=500
-        )
-        st.plotly_chart(fig_r2, use_container_width=True)
+        show(loss_bar(df_r_filtered['Year'], df_r_filtered['연간손실추정_m3'], f'[{sel_region}] 추정 손실량',
+                      height=580, title=f"[{sel_region}] 연도별 추정 손실량 추이 (m³)"))
     st.dataframe(df_r_filtered.style.format({'전환율': '{:.1f}%', '총청구계량기수': '{:,.0f}', '가스레인지연결전수': '{:,.0f}', '인덕션_추정_수': '{:,.0f}', '연간손실추정_m3': '{:,.0f}'}), use_container_width=True, hide_index=True)
     st.download_button(f"📥 {sel_region}_데이터 다운로드", convert_df(df_r), f"{sel_region}_데이터.csv", "text/csv")
